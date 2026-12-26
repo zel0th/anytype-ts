@@ -16,13 +16,31 @@ test -x "$ELECTRON_EXE"
 # protobuf assets are extracted, never a native helper executable.
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-curl --fail --location --retry 3 'https://api.github.com/repos/anyproto/anytype-heart/releases/tags/v0.51.16' -o "$T/heart-release.json"
-url=$(jq -er '.assets[] | select(.digest == "sha256:2342260e282edf0e2fcbe2edea5d29b1b3db7a94c1272bfe2d6b74e1d7792430" and .size == 88022363) | .browser_download_url' "$T/heart-release.json")
-case "$url" in https://github.com/anyproto/anytype-heart/releases/download/v0.51.16/*) ;; *) echo 'Unexpected official asset URL'; exit 1;; esac
-curl --fail --location --retry 3 "$url" -o "$T/heart.tgz"
-echo "2342260e282edf0e2fcbe2edea5d29b1b3db7a94c1272bfe2d6b74e1d7792430  $T/heart.tgz" | shasum -a 256 -c -
+# Pin the browser_download_url, size and digest published by the official release.
+# No runtime API metadata lookup (which can hit unauthenticated rate limits).
+heart_url='https://github.com/anyproto/anytype-heart/releases/download/v0.51.16/js_v0.51.16_linux-amd64.tar.gz'
+heart_size=88022363
+heart_sha='2342260e282edf0e2fcbe2edea5d29b1b3db7a94c1272bfe2d6b74e1d7792430'
+printf '[QA setup] Downloading exact official Heart v0.51.16 asset: %s\n' "$heart_url"
+if ! curl --fail --location --retry 3 --silent --show-error \
+  --write-out 'Heart asset final HTTP=%{http_code}, downloaded=%{size_download} bytes\n' \
+  "$heart_url" -o "$T/heart.tgz"; then
+  echo '::error::Official pinned Heart asset download failed; no alternate source or credential will be used.' >&2
+  exit 1
+fi
+actual_size="$(wc -c < "$T/heart.tgz" | tr -d '[:space:]')"
+printf '[QA setup] Heart archive size: expected=%s actual=%s bytes\n' "$heart_size" "$actual_size"
+if [[ "$actual_size" != "$heart_size" ]]; then
+  echo '::error::Pinned Heart asset size mismatch; refusing extraction.' >&2
+  exit 1
+fi
+printf '[QA setup] Verifying pinned Heart SHA-256\n'
+printf '%s  %s\n' "$heart_sha" "$T/heart.tgz" | shasum -a 256 -c -
+printf '[QA setup] Extracting only Heart protobuf and JSON assets\n'
 mkdir "$T/heart"
 tar -xzf "$T/heart.tgz" -C "$T/heart" protobuf json
+test -f "$T/heart/protobuf/protos/service.proto"
+test -f "$T/heart/json/systemTypes.json"
 mkdir -p dist/lib/json/generated dist/lib/json/lang
 cp -R "$T/heart/protobuf/". dist/lib/
 cp -R "$T/heart/json/". dist/lib/json/generated/
