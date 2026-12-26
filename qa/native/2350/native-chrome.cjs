@@ -52,11 +52,15 @@ const native=sidebar.slice(sidebar.indexOf('html.platformMac {'),sidebar.indexOf
 const css=sass.compileString('$transitionSidebarTime: 0s; $easeDecelerate: ease; '+native+common.slice(offset)).css;
 const base='*{box-sizing:border-box}body{margin:0}.header{height:52px;display:flex;align-items:center;justify-content:space-between}.header .side.left{padding:0 12px;height:100%;display:flex;align-items:center;gap:8px}.btn{width:28px;height:28px;display:block;flex-shrink:0;-webkit-app-region:no-drag}.pageFlex{position:relative}.pageMainVoid .wrapper>.side.left{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:8px}.sidebar{position:fixed;left:0;top:0;width:500px}.sidebarPage>.head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;gap:8px;height:52px}.sidebar:not(.isMinimal) .sidebarPage.pageVault>.head{padding:0 12px}.pageWrapper{padding:0 0 8px 8px}.subPageWrapper.withSidebarLeft{margin-left:180px}';
 const dom={
- header:'<div class="header isCommon"><div class="side left"><button id="target" class="btn">T</button></div></div>',
+ header:'<div id="header" class="header isCommon"><div class="side left"><button id="target" class="btn">T</button></div></div>',
  void:'<div class="pageFlex"><div class="pageMainVoid"><div class="wrapper"><div class="side left"><button id="target" class="btn">T</button></div></div></div></div>',
- widget:'<div class="sidebar"><div class="subPageWrapper"><div class="sidebarPage"><div class="head"><div class="side left"><button id="target" class="btn">T</button></div></div></div></div></div>',
- expanded:'<div class="header isCommon withSidebarTotalLeft" style="margin-left:180px"><div class="side left"><button id="target" class="btn">T</button></div></div>',
+ widget:'<div id="sidebarLeft" class="sidebar left"><div id="subPageWrapper" class="subPageWrapper"><div class="sidebarPage"><div class="head"><div class="side left"><button id="target" class="btn">T</button></div></div></div></div></div>',
+ widgetExpanded:'<div id="sidebarLeft" class="sidebar left"><div id="subPageWrapper" class="subPageWrapper withSidebarLeft"><div class="sidebarPage"><div class="head"><div class="side left"><button id="target" class="btn">T</button></div></div></div></div></div>',
+ expanded:'<div id="header" class="header isCommon withSidebarTotalLeft" style="margin-left:180px"><div class="side left"><button id="target" class="btn">T</button></div></div>',
 };
+assert(read('src/ts/component/header/index.tsx').includes('id="header"'));
+assert(read('src/ts/component/sidebar/left.tsx').includes('id="sidebarLeft"'));
+assert(read('src/ts/component/sidebar/left.tsx').includes('id="subPageWrapper"'));
 const preloadSource=read('electron/js/preload.cjs');
 const start=preloadSource.indexOf('// Native window controls do not participate in page zoom.');
 const end=preloadSource.indexOf('const tmpPath', start);
@@ -102,6 +106,9 @@ async function run(){
  api.setZoom(win,-1);
  await first.webContents.executeJavaScript('document.body.innerHTML='+JSON.stringify(dom.expanded));
  assert(Math.abs((await measure(first.webContents)).x-192*(1/1.2))<1);
+ await first.webContents.executeJavaScript('document.body.innerHTML='+JSON.stringify(dom.widgetExpanded));
+ assert(Math.abs((await measure(first.webContents)).x-196*(1/1.2))<1);
+
  // Separate strip uses its own real zoom/bounds. Zoom may propagate by origin,
  // so assertions deliberately query the real strip zoom rather than assume 1.
  const second=new WebContentsView({webPreferences:preferences});second.id='second';second.data={};
