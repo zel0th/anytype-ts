@@ -3,8 +3,6 @@ set -euo pipefail
 repo=$(cd "$1" && pwd)
 qa=$(cd "$2" && pwd)
 EVID=$(mkdir -p "$3" && cd "$3" && pwd)
-corrected2350="$4"
-[[ "$corrected2350" =~ ^[0-9a-f]{40}$ ]]
 ulimit -c 0
 export ANYTYPE_SOURCE="$repo" ANYTYPE_QA_REPO="$repo"
 export QA_NODE_MODULES="$repo/node_modules"
@@ -20,22 +18,16 @@ run_case() {
   git switch --detach "$sha"
   test "$(git rev-parse HEAD)" = "$sha"
   git rev-parse HEAD HEAD^{tree} | tee "$EVID/$id/source.txt"
-  if [[ "$id" == 2350 ]]; then
-    test "$(git rev-parse HEAD^)" = 66fcb5ebaf495b3135be345d2a661b666a94a6d3
-    test "$(git rev-parse HEAD^{tree})" = f280daa6faea32caa4a30dab430cdd1ca7892c5b
-  fi
   if [[ "$id" == 2426 ]]; then
     test "$(git rev-parse HEAD^{tree})" = 4af6dc3cceb07e55b2e4278a0ec8f3435580cc6f
   fi
   case "$id" in
-    2350) tests=(electron/ts/lib/macWindowChrome.test.ts electron/ts/window.macWindowChrome.test.ts);;
     2426) tests=(src/ts/lib/markdownBlock.test.ts src/ts/lib/mark.test.ts);;
   esac
   # Actual macOS shell / CPU regression tests. Full Linux suite baseline is red
   # for unrelated pre-existing causes, so it is not misrepresented as green.
   node node_modules/vitest/vitest.mjs run "${tests[@]}" --maxWorkers=2 2>&1 | tee "$EVID/$id/targeted-unit.log"
   case "$id" in
-    2350) "$ELECTRON_EXE" "$qa/2350/native-chrome.cjs" 2>&1 | tee "$EVID/$id/native-ui.log";;
     2426)
       cp "$qa/2426/config.ts" nativeqa-2426.config.ts
       cp "$qa/2426/fixture.html" nativeqa-2426.html
@@ -57,12 +49,12 @@ run_case() {
     ;;
   esac
 }
-# Rerun only the two previously failing candidates; #2405 already passed.
+# Retry only #2426. #2350 and #2405 native assertions already passed.
 # Separate `bash -e` invocation preserves errexit (shell `if function` would not).
 export -f run_case
 export repo qa EVID
 failed=0
-for pair in "2350:$corrected2350" '2426:899eb6d486b042237385d3e227dbcf58842df3b8'; do
+for pair in '2426:899eb6d486b042237385d3e227dbcf58842df3b8'; do
   id=${pair%%:*}; sha=${pair#*:}; mkdir -p "$EVID/$id"
   status=0
   bash -euo pipefail -c 'run_case "$1" "$2"' _ "$id" "$sha" || status=$?

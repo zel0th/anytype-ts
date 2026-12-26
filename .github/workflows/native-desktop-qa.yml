@@ -41,12 +41,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Select exactly the published corrected candidate by immutable tree,
-          # direct original-parent SHA, and uniqueness; no arbitrary branch HEAD.
-          corrected2350="$(git -C source log --all --format='%H %T %P' | awk '$2=="f280daa6faea32caa4a30dab430cdd1ca7892c5b" && $3=="66fcb5ebaf495b3135be345d2a661b666a94a6d3" && NF==3 {print $1}' | sort -u)"
-          [[ "$corrected2350" =~ ^[0-9a-f]{40}$ ]]
-          echo "Corrected #2350 commit: $corrected2350"
-          bash qa/qa/native/run-desktop.sh source qa/qa/native "$RUNNER_TEMP/anytype-native-evidence" "$corrected2350"
+          # #2350 and #2405 already passed native QA; only the unchanged
+          # independent #2426 source tree is eligible for this packet.
+          bash qa/qa/native/run-desktop.sh source qa/qa/native "$RUNNER_TEMP/anytype-native-evidence"
       - name: Save focused evidence
         if: always()
         uses: actions/upload-artifact@v4
