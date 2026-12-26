@@ -12,7 +12,7 @@ app.setPath('userData',profile);
 fs.mkdirSync(evidence,{recursive:true});
 const delay = ms => new Promise(r=>setTimeout(r,ms));
 const started=Date.now();
-let origin='', win, wc, attached=false, stage='startup';
+let origin='', win, wc, attached=false, navigationStarted=false, stage='startup';
 const diagnostic={platform:process.platform,electron:process.versions.electron,chromium:process.versions.chrome,events:[],states:[],checks:[]};
 const short=(value,limit=4000)=>String(value??'').slice(0,limit);
 // Only synthetic localhost asset paths, origin of denied external requests.
@@ -78,13 +78,49 @@ async function recordState(reason) {
   return state;
  }catch(err){event('dom-snapshot-error',{reason,error:short(err)});throw err;}
 }
+async function saveScreenshot(name) {
+ try {
+  const shot=await bounded(wc.capturePage(),4000,name);
+  const bytes=shot.toPNG();
+  if(!bytes.length){event('screenshot-empty',{name});return false;}
+  fs.writeFileSync(path.join(evidence,name),bytes);
+  return true;
+ }catch(err){event('screenshot-error',{name,error:short(err)});return false;}
+}
+function ensureDebugger() {
+ // Electron's debugger attachment/Runtime commands may stall on the
+ // uninitialised about:blank renderer. Never attach before real navigation.
+ if(!wc.debugger.isAttached()){wc.debugger.attach('1.3');attached=true;}
+ event('cdp-attached');
+}
+async function auxiliaryDiagnostics() {
+ // These domains are diagnostic only. They are called AFTER the real
+ // navigation/readiness/keyboard assertions (or after a confirmed failure
+ // and DOM/screenshot capture) so a stuck domain cannot gate native input.
+ if(!navigationStarted||!wc||wc.isDestroyed())return;
+ try{ensureDebugger();}
+ catch(err){event('aux-cdp-attach-error',{error:short(err)});return;}
+ const domains=['Runtime.enable','Log.enable','Network.enable'];
+ await Promise.all(domains.map(async domain=>{
+  try{
+   await bounded(Promise.resolve().then(()=>wc.debugger.sendCommand(domain)),2000,domain);
+   event('aux-cdp-domain',{domain,status:'enabled'});
+  }catch(err){
+   event('aux-cdp-domain',{domain,status:'unavailable',error:short(err)});
+   console.error('Optional CDP diagnostic:',domain,short(err));
+  }
+ }));
+}
 async function captureFailure(err) {
  diagnostic.failure={stage,message:short(err?.message||err),stack:short(err?.stack)};
  if(wc&&!wc.isDestroyed()) {
   try {await recordState('failure');}catch{}
-  try {fs.writeFileSync(path.join(evidence,'native-editor-failure.png'),(await bounded(wc.capturePage(),4000,'failure screenshot')).toPNG());}
-  catch(captureErr){event('screenshot-error',{error:short(captureErr)});}
+  await saveScreenshot('native-editor-failure.png');
  }
+ writeDiagnostics();
+ // A prior failure remains the failure; capture cannot replace it, and
+ // an unavailable auxiliary CDP domain cannot affect navigation or keys.
+ await auxiliaryDiagnostics();
  writeDiagnostics();
 }
 async function run(){
@@ -112,9 +148,9 @@ async function run(){
  wc.on('did-finish-load',()=>event('did-finish-load'));
  wc.on('render-process-gone',(_e,details)=>{event('render-process-gone',{reason:details.reason,exitCode:details.exitCode});console.error('renderer gone',details.reason,details.exitCode);});
  wc.on('unresponsive',()=>event('renderer-unresponsive'));
- // Attach before navigation, so static module evaluation errors and resource
- // failures are not lost. The same debugger executes the original key events.
- wc.debugger.attach('1.3');attached=true;
+ // Event listeners are installed before navigation, but CDP is deliberately
+ // not attached here. Electron console-message, did-fail-load, HTTP and
+ // webRequest hooks capture startup failures without blocking the renderer.
  wc.debugger.on('detach',(_e,reason)=>event('cdp-detach',{reason}));
  wc.debugger.on('message',(_e,method,p)=>{
   if(method==='Runtime.exceptionThrown'){
@@ -134,8 +170,9 @@ async function run(){
    event('cdp-request',{requestId:p.requestId,url:safeURL(p.request?.url),type:p.type});
   }
  });
- for(const domain of ['Runtime.enable','Log.enable','Network.enable'])await bounded(wc.debugger.sendCommand(domain),5000,domain);
  stage='navigation';
+ navigationStarted=true;
+ event('navigation-start',{url:'/nativeqa-2426.html'});
  await bounded(win.loadURL(origin+'/nativeqa-2426.html'),30000,'fixture navigation');
  stage='readiness';
  // The built main JS is ~22 MB uncompressed; allow bounded cold startup on
@@ -156,21 +193,25 @@ async function run(){
  }
  assert(ready,'real BlockText components did not render');
  stage='native-keyboard';
- const cases=await wc.executeJavaScript('({ids:qa.ids,names:qa.names,styles:qa.expectedStyles})');
+ // The actual DOM is ready. Only now attach the required native keyboard
+ // debugger. Runtime/Log/Network enable calls are not sent ahead of keys.
+ ensureDebugger();
+ const evaluate=script=>bounded(wc.executeJavaScript(script),7000,'required editor evaluation');
+ const cases=await evaluate('({ids:qa.ids,names:qa.names,styles:qa.expectedStyles})');
  const report=[];
  for(let i=0;i<cases.ids.length;i++){
    const id=cases.ids[i];
-   const before=await wc.executeJavaScript(`qa.inspect(${JSON.stringify(id)})`);
+   const before=await evaluate(`qa.inspect(${JSON.stringify(id)})`);
    assert.equal(before.text,cases.names[i]);
    assert(before.marks.some(m=>m.type===6&&m.param==='red'&&m.range.to===before.text.length));
-   await wc.executeJavaScript(`(()=>{const e=document.querySelector('#block-${id} .editable');e.focus();const r=document.createRange();r.selectNodeContents(e);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r);})()`);
+   await evaluate(`(()=>{const e=document.querySelector('#block-${id} .editable');e.focus();const r=document.createRange();r.selectNodeContents(e);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r);})()`);
    await delay(60);
-   const send=(type,key,code,text,mods=0)=>wc.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code,modifiers:mods,...(text?{text,unmodifiedText:text}:{})});
+   const send=(type,key,code,text,mods=0)=>bounded(wc.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code,modifiers:mods,...(text?{text,unmodifiedText:text}:{})}),7000,'required native key '+type+' '+code);
    await send('keyDown','>','Period','>',8);await send('keyUp','>','Period',null,8);
    await send('keyDown',' ','Space',' ');await send('keyUp',' ','Space');
    let after;
    for(let j=0;j<20;j++){
-      after=await wc.executeJavaScript(`qa.inspect(${JSON.stringify(id)})`);
+      after=await evaluate(`qa.inspect(${JSON.stringify(id)})`);
       if(after.style===cases.styles[i])break;await delay(100);
    }
    diagnostic.lastAttempt={id,before,after};
@@ -180,14 +221,23 @@ async function run(){
    report.push({id,before,after});diagnostic.checks.push({id,before,after});console.log('PASS actual BlockText native keyboard input '+id);
  }
  stage='report';
- fs.writeFileSync(path.join(evidence,'native-editor-report.json'),JSON.stringify({platform:process.platform,electron:process.versions.electron,fixture:'actual BlockText component and stores, synthetic gRPC ACK',cases:report,calls:await wc.executeJavaScript('qa.calls')},null,2));
- fs.writeFileSync(path.join(evidence,'native-editor.png'),(await bounded(wc.capturePage(),4000,'success screenshot')).toPNG());
+ fs.writeFileSync(path.join(evidence,'native-editor-report.json'),JSON.stringify({platform:process.platform,electron:process.versions.electron,fixture:'actual BlockText component and stores, synthetic gRPC ACK',cases:report,calls:await evaluate('qa.calls')},null,2));
+ stage='optional-diagnostics';
+ await saveScreenshot('native-editor.png');
+ writeDiagnostics();
+ await auxiliaryDiagnostics();
  writeDiagnostics();
 }
 function close(){
- if(wc&&!wc.isDestroyed()&&attached&&wc.debugger.isAttached())wc.debugger.detach();
- if(win&&!win.isDestroyed())win.destroy();
- server.close();
+ // Cleanup/optional diagnostics must not turn a verified native pass into
+ // a hung process, including a renderer that died after the assertions.
+ try{if(wc&&!wc.isDestroyed()&&attached&&wc.debugger.isAttached())wc.debugger.detach();}
+ catch(err){event('cleanup-error',{target:'debugger',error:short(err)});}
+ try{if(win&&!win.isDestroyed())win.destroy();}
+ catch(err){event('cleanup-error',{target:'window',error:short(err)});}
+ try{server.close();}
+ catch(err){event('cleanup-error',{target:'server',error:short(err)});}
+ writeDiagnostics();
 }
 const timer=setTimeout(()=>{diagnostic.failure={stage,message:'native editor global timeout'};writeDiagnostics();console.error('native editor timeout');app.exit(1);},120000);
 app.whenReady().then(run).then(()=>{clearTimeout(timer);close();app.exit(0);},async err=>{
